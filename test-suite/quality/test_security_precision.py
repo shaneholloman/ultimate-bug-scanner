@@ -4573,6 +4573,60 @@ fn catalogue() {
         self.assertEqual([hit[1] for hit in rust_hardcoded_secrets.find([material], self.root)],
                          [1, 2, 3, 5, 6, 7, 8, 9, 10, 11])
 
+    def test_rust_token_configuration_preserves_adjacent_material(self) -> None:
+        clean = self.root / "config.rs"
+        clean.write_text('''pub const CONNECTOR_CLIENT_SECRET: &str = "CONNECTOR_CLIENT_SECRET";
+static SERVICE_TOKEN_PATH: &str = r#"SERVICE_TOKEN_PATH"#;
+const SERVICE_TOKEN_ENDPOINT: &str = "https://oauth2.provider.test/token";
+const JSON_NUMBER_TOKEN: &str = "$serde_json::private::Number";
+fn options() {
+    let _ = Config {
+        mail_token_file: "~/.config/demo/tokens/mail-ro.token".to_owned(),
+        calendar_token_path: "/run/secrets/calendar.json",
+        token_endpoint: "https://identity.provider.test/oauth2/token",
+    };
+}
+''', encoding="utf-8")
+        material = self.root / "values.rs"
+        material.write_text('''const CONNECTOR_CLIENT_SECRET: &str = "OTHER_CLIENT_SECRET";
+const CONNECTOR_API_TOKEN: &str = "SYNTHETICACCESS90821";
+const JSON_NUMBER_TOKEN: &str = "literal-token-value";
+const PRIVATE_TOKEN: &str = "$serde_json::private::Number";
+fn options() {
+    let CONNECTOR_CLIENT_SECRET = "CONNECTOR_CLIENT_SECRET";
+    let password = "~/.config/demo/tokens/mail-ro.token";
+    let access_token = "https://identity.provider.test/oauth2/token";
+    let _ = Config { token_file: "synthetic-secret-value" };
+    let _ = Config { token_path: "opaque-credential" };
+    let _ = Config { token_file: "/run/secrets/mail.token?key=synthetic" };
+    let _ = Config { token_endpoint: "https://name:pass@identity.test/token" };
+    let _ = Config { token_endpoint: "https://identity.test/token?key=synthetic" };
+    let _ = Config { token_endpoint: "https://identity.test/embedded-value/token" };
+    let _ = Config { token_endpoint: "https://identity.test/token#embedded-value" };
+    let _ = Config { token_file: "/run/secrets/demo.token", password: "synthetic-secret" };
+    const CLIENT_SECRET: &str = "CLIENT_SECRET"; let refresh_token = "synthetic-secret";
+    let _ = std::env::var("CLIENT_SECRET").unwrap_or("CLIENT_SECRET".to_owned());
+    let _ = env::var("ACCESS_TOKEN").unwrap_or_else(|_| "/run/secrets/demo.token".into());
+    settings.insert("CLIENT_SECRET", "CLIENT_SECRET");
+    settings.insert("token_path", "/run/secrets/mail.token");
+    settings.insert("name", "other"); settings.insert("password", "synthetic-secret");
+    let token_endpoint = "https://identity.test/token".to_string() + "?key=synthetic";
+    let token_path = "/secrets/../mail.token";
+    static mut CONNECTION_SECRET: &str = "CONNECTION_SECRET";
+}
+''', encoding="utf-8")
+        expected = [1, 2, 3, 4, *range(6, 26)]
+        self.assertEqual(list(rust_hardcoded_secrets.find([clean], self.root)), [])
+        self.assertEqual([hit[1] for hit in rust_hardcoded_secrets.find([material], self.root)],
+                         expected)
+        self.assertEqual(RustPanicContextTests.scan(self, [clean], categories=(8,), ast=False)[0], 0)
+        code, doc = RustPanicContextTests.scan(self, [clean, material], categories=(8,), ast=False)
+        hits = [hit for hit in doc["findings"] if hit["rule"] == rust_hardcoded_secrets.RULE_ID]
+        self.assertEqual((code, doc["status"]), (1, "ok"))
+        self.assertEqual([hit["line"] for hit in hits], expected)
+        self.assertTrue(all(hit["severity"] == "critical" and Path(hit["path"]) == material
+                            for hit in hits), hits)
+
     def test_credential_locations_point_to_material_not_enclosing_headers(self) -> None:
         source = '''fn access_token_loader() {
     let access_token = "credential-material-731-retain";
