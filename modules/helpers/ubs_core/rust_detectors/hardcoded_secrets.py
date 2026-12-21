@@ -79,9 +79,17 @@ PLACEHOLDERS = {
     'not_a_secret', 'your_secret_here', 'your-api-key', 'localhost',
     '127.0.0.1', 'http://localhost', 'https://localhost', 'https://example.com',
 }
-DECL_RE = re.compile(r'\b(?:pub\s+)?(?:const|static|let)(?:\s+mut)?\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]+)?=\s*(.+)')
-FIELD_RE = re.compile(r'(?:^|[{,]\s*)([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.+)')
-INSERT_RE = re.compile(r'\.insert\s*\(\s*(' + STRING_RE.pattern + r')\s*,\s*(.+)\)')
+# Stop at the literal. A harmless first field must not consume an adjacent
+# assignment to a different, sensitive target on the same line.
+DIRECT_LITERAL = r'\s*(?:&\s*)?(?P<value>' + STRING_RE.pattern + r')'
+LITERAL_END_RE = re.compile(r'\s*(?:\.(?:to_owned|to_string|into)\(\)\s*)?(?:[,;}]|$)')
+IDENTIFIER = r'(?P<name>[A-Za-z_][A-Za-z0-9_]*)'
+DECL_RE = re.compile(
+    r'\b(?P<kind>(?:const|static|let)(?:\s+mut)?)\s+' + IDENTIFIER
+    + r'\s*(?::[^=;{}]+)?=' + DIRECT_LITERAL
+)
+FIELD_RE = re.compile(r'(?:^|[{,]\s*)' + IDENTIFIER + r'\s*:' + DIRECT_LITERAL)
+INSERT_RE = re.compile(r'\.insert\s*\(\s*(?P<name>' + STRING_RE.pattern + r')\s*,' + DIRECT_LITERAL)
 ENV_CALL_RE = re.compile(r'(?:std::env::var|env::var|option_env!)\s*!?\s*\(\s*(' + STRING_RE.pattern + r')\s*\)')
 
 
@@ -216,11 +224,41 @@ def first_risky_literal(expr: str) -> str:
 
 
 def direct_risky_literal(expr: str) -> str:
-    match = re.match(r'\s*(?:&\s*)?(' + STRING_RE.pattern + r')', expr)
+    match = re.match(DIRECT_LITERAL, expr)
     if not match:
         return ''
-    token = match.group(1)
+    token = match['value']
     return token if risky_literal(token) else ''
+
+
+def configuration_literal(match: re.Match[str]) -> bool:
+    """Classify only complete literal assignments in the credential detector."""
+    if match.re is INSERT_RE or not LITERAL_END_RE.match(match.string, match.end()):
+        return False
+    name = match['name']
+    normalized = normalize_name(name)
+    value = unquote_literal(match['value'])
+    if match.re is DECL_RE and match['kind'] in {'const', 'static'}:
+        # Immutable constants spelling their own environment key. A local
+        # binding or map entry with the same text is still a value.
+        if name == value and '_' in name and re.fullmatch(r'[A-Z][A-Z0-9_]*', name):
+            return True
+        # serde_json uses this exact struct marker for arbitrary precision.
+        if normalized.endswith('_number_token') and value == '$serde_json::private::Number':
+            return True
+    if normalized in {'token_file', 'token_path'} or normalized.endswith(('_token_file', '_token_path')):
+        if not value.startswith(('~/', '/')) or not value.endswith(('.token', '.json')):
+            return False
+        parts = value.split('/')[1:]
+        return len(parts) > 1 and all(
+            part not in {'.', '..'} and re.fullmatch(r'[A-Za-z0-9._-]+', part)
+            for part in parts
+        )
+    if normalized == 'token_endpoint' or normalized.endswith('_token_endpoint'):
+        # Reject userinfo, query strings, fragments and opaque path segments.
+        endpoint = re.fullmatch(r'https://([A-Za-z0-9.-]+)/(?:oauth2?/)?token', value)
+        return bool(endpoint and '.' in endpoint[1] and all(endpoint[1].split('.')))
+    return False
 
 
 def metadata_literal(name: str, token: str) -> bool:
@@ -244,16 +282,14 @@ def metadata_literal(name: str, token: str) -> bool:
 
 def assignment_literal_offset(statement: str) -> int | None:
     offsets = []
-    for regex in (DECL_RE, FIELD_RE):
+    for regex in (DECL_RE, FIELD_RE, INSERT_RE):
         for match in regex.finditer(statement):
-            token = direct_risky_literal(match.group(2))
-            if is_sensitive_name(match.group(1)) and token and not metadata_literal(match.group(1), token):
-                offsets.append(match.start(1))
-    for match in INSERT_RE.finditer(statement):
-        name = unquote_literal(match.group(1))
-        token = direct_risky_literal(match.group(2))
-        if is_sensitive_name(name) and token and not metadata_literal(name, token):
-            offsets.append(match.start(1))
+            name = unquote_literal(match['name']) if regex is INSERT_RE else match['name']
+            token = match['value']
+            if not is_sensitive_name(name) or not risky_literal(token):
+                continue
+            if not metadata_literal(name, token) and not configuration_literal(match):
+                offsets.append(match.start('name'))
     return min(offsets) if offsets else None
 
 
