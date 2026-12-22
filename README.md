@@ -84,6 +84,12 @@ Installers and self-update carry its checksum-pinned companion; portable bundles
 include it too. A warmed engine for edited files remains unfinished.
 See [the service guide](docs/daemon.md).
 
+### Companion skill
+
+The [ubs skill](https://jeffreys-skills.md/skills/ubs?utm_source=github&utm_campaign=ultimate_bug_scanner) on Jeffrey's Skills.md teaches Claude Code, Codex and other coding
+agents to run ubs during code review and before commits, and act on what it finds.
+It needs a paid subscription; ubs works without it.
+
 ## 💥 **The Problem: AI Moves Fast, Bugs Move Faster**
 
 You're coding faster than ever with Claude Code, Codex, Cursor, and other AI coding agents. You're shipping features in minutes that used to take days. **But here's the painful truth:**
